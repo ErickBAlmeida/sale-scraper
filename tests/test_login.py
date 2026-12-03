@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 from telegram.ext import ConversationHandler
 
 from bot import login
-from bot.handlers import add, list_kw, replace, source_add, source_remove
+from bot.handlers import add, list_kw, remove, replace, source_add, source_remove
 from core.crypto import SessionCipher
 from db.database import Database
 from listener.manager import ClientManager
@@ -314,3 +314,48 @@ def test_replace_fixes_typo_keeping_price(tmp_path):
     assert "alterado" in ok and "2. ryzen 5 — até R$ 500" in ok
     assert "nº 9" in missing
     assert "Uso: /replace" in usage
+
+
+def test_add_many_one_per_line(tmp_path):
+    h = _logged_in(tmp_path)
+
+    async def run():
+        await h.send(add, "/add iPhone 18 <10000\nrtx 4070\n\n<300\nrtx 4070")
+        return h.last()
+
+    reply = asyncio.run(run())
+    assert reply.count("criado") == 2                      # linha vazia ignorada
+    assert "antes do preço" in reply                       # "<300" sozinho é inválido
+    assert "já tem um alerta" in reply                     # repetido na mesma mensagem
+    assert "1. iPhone 18 — até" in reply and "2. rtx 4070" in reply
+    assert "3." not in reply
+
+
+def test_remove_many_by_number(tmp_path):
+    h = _logged_in(tmp_path)
+
+    async def run():
+        await h.send(add, "/add a1\na2\na3\na4\na5")
+        await h.send(remove, "/remove", args=["1", "3,", "5", "9", "3"])
+        many = h.last()
+        await h.send(remove, "/remove", args=["7", "8"])
+        none = h.last()
+        return many, none
+
+    many, none = asyncio.run(run())
+    assert "3 alerta(s) removido(s): nº 1, 3, 5" in many and "Não existem: nº 9" in many
+    assert "1. a2" in many and "2. a4" in many and "3." not in many
+    assert "Nenhum desses" in none
+
+
+def test_add_many_comma_separated(tmp_path):
+    h = _logged_in(tmp_path)
+
+    async def run():
+        await h.send(add, "/add", args=["iPhone", "18", "<9999,90,", "rtx", "4070,air", "fryer", "<400"])
+        return h.last()
+
+    reply = asyncio.run(run())
+    assert reply.count("criado") == 3
+    assert "1. iPhone 18 — até R$ 9.999,90" in reply       # vírgula dos centavos não separa
+    assert "2. rtx 4070" in reply and "3. air fryer — até" in reply

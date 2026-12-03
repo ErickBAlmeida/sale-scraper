@@ -271,6 +271,29 @@ def test_source_add_reports_rate_limit(w):
     assert w.db.count_active_sources(uid) == 0
 
 
+def test_source_add_many_channels(w):
+    async def scenario():
+        uid, client = await w.connect()
+        client.entities["jaseguia"] = SimpleNamespace(title="J", left=False)
+        listener = w.manager.get(uid)
+        for i in range(3):
+            await listener.join(f"c{i}")                     # já gastou 3 das 5 entradas/hora
+        await source_add(
+            w.update(),
+            w.ctx(["@a1", "@a2,@a1", "@a3", "jaseguia", "t.me/+convite", "@a4", "@a5", "@a6"]),
+        )
+        return uid
+
+    uid = asyncio.run(scenario())
+    reply = w.replies[-1]
+    added = {s.channel for s in w.db.list_sources(uid)}
+    # só os 5 primeiros canais (sem repetição) são processados: a1 a2 a3 jaseguia a4
+    assert added == {"a1", "a2", "jaseguia"}               # a3/a4 barrados pelo limite por hora
+    assert "@a3, @a4" in reply and "última hora" in reply
+    assert "+convite" in reply                             # entrada inválida é avisada
+    assert "@a5, @a6" in reply                             # além dos 5, não processados
+
+
 # ---------------- quem bloqueia o bot ----------------
 class BlockedBot(FakeBot):
     async def send_message(self, chat_id=None, text=None, **kwargs):

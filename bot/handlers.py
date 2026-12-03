@@ -3,10 +3,19 @@ import asyncio
 import functools
 import html
 import logging
+import re
 import time
 from datetime import datetime
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MenuButtonCommands,
+    Update,
+)
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, RetryAfter, TelegramError
 from telegram.ext import (
@@ -57,14 +66,15 @@ HELP = (
     "/privacidade — o que é guardado e como apagar\n"
     "/apagar_dados — apaga tudo sobre você\n\n"
     "<b>Canais</b>\n\n"
-    "/source_add @canal — passa a monitorar um canal\n"
+    "/source_add @canal — monitora um canal (até 5 por vez: <code>/source_add @canal1 @canal2</code>)\n"
     "/source_remove @canal — para de monitorar\n"
     "/sources — seus canais monitorados\n\n"
     "<b>Alertas</b>\n\n"
     "/add &lt;palavra&gt; — cadastra um alerta (ex.: <code>/add iPhone 18</code>)\n"
     "   com preço máximo: <code>/add iPhone 18 &lt;10000</code> (só avisa até R$ 10000)\n"
+    "   vários de uma vez: separe por vírgula (<code>/add rtx 4070, air fryer &lt;400</code>) ou um por linha\n"
     "/list — lista seus alertas\n"
-    "/remove &lt;nº|palavra&gt; — remove um alerta\n"
+    "/remove &lt;nº|palavra&gt; — remove alertas (ex.: <code>/remove 1 2 3</code>)\n"
     "/replace &lt;nº&gt; &lt;novo texto&gt; — corrige um alerta (ex.: <code>/replace 2 rtx 4070</code>)\n"
     "/clear — apaga todos os alertas\n"
     "/pause — pausa as notificações\n"
@@ -82,14 +92,15 @@ ADMIN_HELP = (
     "/privacidade — o que é guardado e como apagar\n"
     "/apagar_dados — apaga tudo sobre você\n\n"
     "<b>Canais</b>\n\n"
-    "/source_add @canal — passa a monitorar um canal\n"
+    "/source_add @canal — monitora um canal (até 5 por vez: <code>/source_add @canal1 @canal2</code>)\n"
     "/source_remove @canal — para de monitorar\n"
     "/sources — seus canais monitorados\n\n"
     "<b>Alertas</b>\n\n"
     "/add &lt;palavra&gt; — cadastra um alerta (ex.: <code>/add iPhone 18</code>)\n"
     "   com preço máximo: <code>/add iPhone 18 &lt;10000</code> (só avisa até R$ 10000)\n"
+    "   vários de uma vez: separe por vírgula (<code>/add rtx 4070, air fryer &lt;400</code>) ou um por linha\n"
     "/list — lista seus alertas\n"
-    "/remove &lt;nº|palavra&gt; — remove um alerta\n"
+    "/remove &lt;nº|palavra&gt; — remove alertas (ex.: <code>/remove 1 2 3</code>)\n"
     "/replace &lt;nº&gt; &lt;novo texto&gt; — corrige um alerta (ex.: <code>/replace 2 rtx 4070</code>)\n"
     "/clear — apaga todos os alertas\n"
     "/pause — pausa as notificações\n"
@@ -218,47 +229,74 @@ async def suggest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("💡 Valeu pela sugestão! Ela foi enviada para o desenvolvedor.")
 
 
-@requires_account
-async def add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    usage = (
-        "Uso: /add <palavra-chave> [<preço máximo]\n"
-        "Ex.: /add iPhone 18\n"
-        "Ex.: /add iPhone 18 <10000"
-    )
-    full = " ".join(context.args).strip()
-    if not full:
-        await update.message.reply_text(usage)
-        return
-    raw, max_price = split_max_price(full)
+def _command_lines(update: Update, context) -> list:
+    """Linhas do texto após o comando (o context.args perde as quebras de linha)."""
+    text = getattr(update.message, "text", None) or ""
+    parts = text.split(maxsplit=1)
+    body = parts[1] if len(parts) > 1 else " ".join(context.args)
+    return [line.strip() for line in body.splitlines() if line.strip()]
+
+
+# Vírgula separa alertas, exceto entre dois dígitos (centavos: "<9999,90").
+_ADD_SEPARATOR = re.compile(r"(?<!\d),|,(?!\d)")
+
+
+def _split_add_items(lines) -> list:
+    """Itens do /add: um por linha ou separados por vírgula."""
+    return [p.strip() for line in lines for p in _ADD_SEPARATOR.split(line) if p.strip()]
+
+
+ADD_USAGE = (
+    "Uso: /add <palavra-chave> [<preço máximo]\n"
+    "Ex.: /add iPhone 18\n"
+    "Ex.: /add iPhone 18 <10000\n"
+    "Vários de uma vez, separados por vírgula (/add rtx 4070, air fryer <400) "
+    "ou um por linha:\n"
+    "/add iPhone 18 <10000\n"
+    "rtx 4070\n"
+    "air fryer <400"
+)
+
+
+def _add_one(context, user_id: int, line: str) -> str:
+    """Cadastra um alerta a partir de uma linha do /add; devolve a mensagem (HTML)."""
+    raw, max_price = split_max_price(line)
+    prefix = f"<i>{html.escape(line)}</i>: "
     if not raw:
-        await update.message.reply_text("❌ Informe o item antes do preço.\n" + usage)
-        return
+        return f"❌ {prefix}informe o item antes do preço."
     if max_price is not None and max_price <= 0:
-        await update.message.reply_text("❌ O preço máximo precisa ser maior que zero.")
-        return
+        return f"❌ {prefix}o preço máximo precisa ser maior que zero."
     term, err = validate_keyword(raw)
     if err:
-        await update.message.reply_text(f"❌ A palavra-chave {err}")
-        return
-    u = update.effective_user
-    user = _db(context).get_or_create_user(u.id, u.username)
-    status = _db(context).add_keyword(
-        user.id, term, raw, _cfg(context).max_keywords, max_price
-    )
+        return f"❌ {prefix}a palavra-chave {html.escape(err)}"
+    status = _db(context).add_keyword(user_id, term, raw, _cfg(context).max_keywords, max_price)
     limit = f" até {format_brl(max_price)}" if max_price is not None else ""
     name = html.escape(raw)
     if status == "limit":
-        msg = (
-            f"❌ Você atingiu o limite de {_cfg(context).max_keywords} alertas. "
+        return (
+            f'❌ "{name}": você atingiu o limite de {_cfg(context).max_keywords} alertas. '
             f"Use /remove para liberar espaço."
         )
-    elif status == "dup":
-        msg = f'ℹ️ Você já tem um alerta para "{name}"{limit}.'
-    elif status == "updated":
+    if status == "dup":
+        return f'ℹ️ Você já tem um alerta para "{name}"{limit}.'
+    if status == "updated":
         novo = f"preço máximo {format_brl(max_price)}" if max_price is not None else "sem limite de preço"
-        msg = f'🔄 Alerta "{name}" atualizado: {novo}.'
-    else:
-        msg = f'✅ Alerta "{name}"{limit} criado. Vou te avisar quando aparecer em uma oferta.'
+        return f'🔄 Alerta "{name}" atualizado: {novo}.'
+    return f'✅ Alerta "{name}"{limit} criado.'
+
+
+@requires_account
+async def add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    lines = _split_add_items(_command_lines(update, context))
+    if not lines:
+        await update.message.reply_text(ADD_USAGE)
+        return
+    u = update.effective_user
+    user = _db(context).get_or_create_user(u.id, u.username)
+    results = [_add_one(context, user.id, line) for line in lines]
+    msg = "\n".join(results)
+    if len(results) == 1 and results[0].startswith("✅"):
+        msg += " Vou te avisar quando aparecer em uma oferta."
     kws = _db(context).list_keywords(user.id)
     if kws:
         msg += "\n\n" + _format_keywords(kws, "🔖 <b>Lista atualizada:</b>")
@@ -291,15 +329,33 @@ async def list_kw(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def remove(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     arg = " ".join(context.args).strip()
     if not arg:
-        await update.message.reply_text("Uso: /remove <número ou palavra>")
+        await update.message.reply_text(
+            "Uso: /remove <número ou palavra>\nVários de uma vez: /remove 1 2 3"
+        )
         return
     u = update.effective_user
     user = _db(context).get_or_create_user(u.id, u.username)
-    ok = _db(context).remove_keyword(user.id, arg)
-    if not ok:
-        await update.message.reply_text("❌ Alerta não encontrado. Veja /list.")
-        return
-    msg = "✅ Alerta removido."
+    tokens = arg.replace(",", " ").split()
+    if len(tokens) > 1 and all(t.isdigit() for t in tokens):
+        # Vários números: remove do maior para o menor, para a numeração do /list
+        # não mudar no meio do caminho.
+        total = len(_db(context).list_keywords(user.id))
+        positions = sorted({int(t) for t in tokens})
+        valid = [p for p in positions if 1 <= p <= total]
+        missing = [p for p in positions if p not in valid]
+        for p in reversed(valid):
+            _db(context).remove_keyword(user.id, str(p))
+        if not valid:
+            await update.message.reply_text("❌ Nenhum desses alertas existe. Veja /list.")
+            return
+        msg = f"✅ {len(valid)} alerta(s) removido(s): nº " + ", ".join(map(str, valid)) + "."
+        if missing:
+            msg += "\n⚠️ Não existem: nº " + ", ".join(map(str, missing)) + "."
+    else:
+        if not _db(context).remove_keyword(user.id, arg):
+            await update.message.reply_text("❌ Alerta não encontrado. Veja /list.")
+            return
+        msg = "✅ Alerta removido."
     kws = _db(context).list_keywords(user.id)
     if kws:
         msg += "\n\n" + _format_keywords(kws, "🔖 <b>Lista atualizada:</b>")
@@ -459,26 +515,38 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 # ---------------- canais (por usuário, lidos com a conta dele) ----------------
+SOURCE_ADD_MAX_PER_CMD = 5
+
+
+def _parse_channels(args) -> tuple[list, list]:
+    """Separa os canais de um /source_add (aceita espaço ou vírgula entre eles).
+
+    Retorna (canais válidos sem repetição, entradas inválidas), na ordem digitada.
+    """
+    channels, invalid = [], []
+    for raw in " ".join(args).replace(",", " ").split():
+        ch = _clean_channel(raw)
+        if not ch or ch.startswith("+") or ch == "joinchat":
+            invalid.append(raw)
+        elif ch not in channels:
+            channels.append(ch)
+    return channels, invalid
+
+
 @requires_account
 async def source_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    channel = _clean_channel(" ".join(context.args))
-    if not channel or channel.startswith("+") or channel == "joinchat":
+    channels, invalid = _parse_channels(context.args)
+    if not channels:
         await update.message.reply_text(
-            "Uso: /source_add @canal\n(o canal precisa ser público, com @nome)"
+            "Uso: /source_add @canal (até 5 por vez: /source_add @canal1 @canal2)\n"
+            "(o canal precisa ser público, com @nome)"
         )
         return
+    ignored = channels[SOURCE_ADD_MAX_PER_CMD:]
+    channels = channels[:SOURCE_ADD_MAX_PER_CMD]
     u = update.effective_user
     db = _db(context)
     user = db.get_or_create_user(u.id, u.username)
-    if db.get_user_source(user.id, channel):
-        await update.message.reply_text(f"ℹ️ Você já monitora @{channel}.")
-        return
-    max_sources = _cfg(context).max_sources
-    if db.count_active_sources(user.id) >= max_sources:
-        await update.message.reply_text(
-            f"❌ Você atingiu o limite de {max_sources} canais. Use /source_remove para liberar."
-        )
-        return
     listener = _manager(context).get(user.id)
     if listener is None or not listener.is_connected():
         await update.message.reply_text(
@@ -486,26 +554,52 @@ async def source_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             "ou refaça o /login."
         )
         return
-    try:
-        title, joined_now = await listener.join(channel, rate_limited=True)
-    except JoinRateLimited as e:
-        minutes = max(1, round(e.wait_seconds / 60))
-        await update.message.reply_text(
+    max_sources = _cfg(context).max_sources
+    lines = []
+    rate_limited, max_wait = [], 0.0
+    for channel in channels:
+        if db.get_user_source(user.id, channel):
+            lines.append(f"ℹ️ Você já monitora @{channel}.")
+            continue
+        if db.count_active_sources(user.id) >= max_sources:
+            lines.append(
+                f"❌ @{channel}: você atingiu o limite de {max_sources} canais. "
+                "Use /source_remove para liberar."
+            )
+            continue
+        try:
+            title, joined_now = await listener.join(channel, rate_limited=True)
+        except JoinRateLimited as e:
+            # Canais que a conta já segue não contam no limite, então seguimos tentando os demais.
+            rate_limited.append(channel)
+            max_wait = max(max_wait, e.wait_seconds)
+            continue
+        except Exception as e:  # noqa: BLE001
+            log.info("user=%s não entrou em @%s: %s", user.id, channel, e)
+            lines.append(
+                f"❌ Não consegui acessar @{channel}. Confira se o canal existe e é público."
+            )
+            continue
+        db.add_source(user.id, channel, title, joined_by_bot=joined_now)
+        lines.append(f"✅ Monitorando @{channel}" + (f" ({title})" if title else ""))
+    if rate_limited:
+        minutes = max(1, round(max_wait / 60))
+        names = ", ".join(f"@{c}" for c in rate_limited)
+        lines.append(
             f"⏳ Sua conta já entrou em {_cfg(context).joins_per_hour} canais na última hora. "
-            f"Para não ser marcada como spam pelo Telegram, tente @{channel} de novo em "
+            f"Para não ser marcada como spam pelo Telegram, tente {names} de novo em "
             f"~{minutes} min."
         )
-        return
-    except Exception as e:  # noqa: BLE001
-        log.info("user=%s não entrou em @%s: %s", user.id, channel, e)
-        await update.message.reply_text(
-            f"❌ Não consegui acessar @{channel}. Confira se o canal existe e é público."
+    if invalid:
+        lines.append(
+            "⚠️ Ignorado (não é um @canal público): " + ", ".join(invalid)
         )
-        return
-    db.add_source(user.id, channel, title, joined_by_bot=joined_now)
-    await update.message.reply_text(
-        f"✅ Monitorando @{channel}" + (f" ({title})" if title else "")
-    )
+    if ignored:
+        lines.append(
+            f"⚠️ Só aceito {SOURCE_ADD_MAX_PER_CMD} canais por comando. Não processados: "
+            + ", ".join(f"@{c}" for c in ignored)
+        )
+    await update.message.reply_text("\n".join(lines))
 
 
 @requires_account
@@ -627,6 +721,49 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # ---------------- erro global ----------------
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.exception("Erro não tratado em handler", exc_info=context.error)
+
+
+# Menu de comandos do Telegram (botão "Menu" e sugestões ao digitar "/").
+USER_COMMANDS = [
+    ("add", "Cadastra alertas, separe por vírgula (ex.: /add rtx 4070, iPhone <9000)"),
+    ("list", "Lista seus alertas"),
+    ("remove", "Remove alertas pelo nº ou palavra (ex.: /remove 1 2 3)"),
+    ("replace", "Corrige um alerta (ex.: /replace 2 rtx 4070)"),
+    ("clear", "Apaga todos os alertas"),
+    ("source_add", "Monitora canais (até 5 por vez: /source_add @c1 @c2)"),
+    ("source_remove", "Para de monitorar um canal"),
+    ("sources", "Seus canais monitorados"),
+    ("pause", "Pausa as notificações"),
+    ("resume", "Retoma as notificações"),
+    ("settings", "Horário silencioso e preferências"),
+    ("stats", "Quantos alertas você recebeu"),
+    ("sugestao", "Envia uma sugestão para o desenvolvedor"),
+    ("login", "Conecta sua conta do Telegram"),
+    ("logout", "Desconecta sua conta"),
+    ("privacidade", "O que é guardado e como apagar"),
+    ("apagar_dados", "Apaga tudo sobre você"),
+    ("help", "Ajuda com todos os comandos"),
+]
+
+ADMIN_COMMANDS = [
+    ("status", "Saúde do bot"),
+    ("broadcast", "Envia mensagem para todos os usuários"),
+    ("pendentes", "Pedidos de acesso pendentes"),
+    ("revogar_acesso", "Revoga o acesso de um usuário"),
+]
+
+
+async def setup_command_menu(bot, owner_id: int) -> None:
+    """Registra no Telegram a lista de comandos: a padrão para todos e, no chat do
+    admin, a mesma lista com os comandos de admin no fim."""
+    user_cmds = [BotCommand(c, d) for c, d in USER_COMMANDS]
+    admin_cmds = user_cmds + [BotCommand(c, d) for c, d in ADMIN_COMMANDS]
+    try:
+        await bot.set_my_commands(user_cmds, scope=BotCommandScopeDefault())
+        await bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(owner_id))
+        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+    except TelegramError as e:
+        log.warning("Não consegui registrar o menu de comandos: %s", e)
 
 
 def register_handlers(application: Application, db, config, manager, cipher) -> None:

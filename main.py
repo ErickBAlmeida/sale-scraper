@@ -14,7 +14,7 @@ from logging.handlers import RotatingFileHandler
 from telegram.ext import Application
 from telethon.sessions import SQLiteSession, StringSession
 
-from bot.handlers import register_handlers
+from bot.handlers import register_handlers, setup_command_menu
 from config import load_config
 from core.crypto import SessionCipher
 from db.database import Database
@@ -86,6 +86,7 @@ async def run() -> None:
 
     # Bot de notificação.
     await application.initialize()
+    await setup_command_menu(application.bot, cfg.owner_id)
     await application.start()
     await application.updater.start_polling(drop_pending_updates=True)
 
