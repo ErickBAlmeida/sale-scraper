@@ -57,7 +57,7 @@ HELP = (
     "/privacidade — o que é guardado e como apagar\n"
     "/apagar_dados — apaga tudo sobre você\n\n"
     "<b>Canais</b>\n\n"
-    "/source_add @canal — passa a monitorar um canal\n"
+    "/source_add @canal — monitora um canal (até 5 por vez: <code>/source_add @canal1 @canal2</code>)\n"
     "/source_remove @canal — para de monitorar\n"
     "/sources — seus canais monitorados\n\n"
     "<b>Alertas</b>\n\n"
@@ -82,7 +82,7 @@ ADMIN_HELP = (
     "/privacidade — o que é guardado e como apagar\n"
     "/apagar_dados — apaga tudo sobre você\n\n"
     "<b>Canais</b>\n\n"
-    "/source_add @canal — passa a monitorar um canal\n"
+    "/source_add @canal — monitora um canal (até 5 por vez: <code>/source_add @canal1 @canal2</code>)\n"
     "/source_remove @canal — para de monitorar\n"
     "/sources — seus canais monitorados\n\n"
     "<b>Alertas</b>\n\n"
@@ -459,26 +459,38 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 # ---------------- canais (por usuário, lidos com a conta dele) ----------------
+SOURCE_ADD_MAX_PER_CMD = 5
+
+
+def _parse_channels(args) -> tuple[list, list]:
+    """Separa os canais de um /source_add (aceita espaço ou vírgula entre eles).
+
+    Retorna (canais válidos sem repetição, entradas inválidas), na ordem digitada.
+    """
+    channels, invalid = [], []
+    for raw in " ".join(args).replace(",", " ").split():
+        ch = _clean_channel(raw)
+        if not ch or ch.startswith("+") or ch == "joinchat":
+            invalid.append(raw)
+        elif ch not in channels:
+            channels.append(ch)
+    return channels, invalid
+
+
 @requires_account
 async def source_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    channel = _clean_channel(" ".join(context.args))
-    if not channel or channel.startswith("+") or channel == "joinchat":
+    channels, invalid = _parse_channels(context.args)
+    if not channels:
         await update.message.reply_text(
-            "Uso: /source_add @canal\n(o canal precisa ser público, com @nome)"
+            "Uso: /source_add @canal (até 5 por vez: /source_add @canal1 @canal2)\n"
+            "(o canal precisa ser público, com @nome)"
         )
         return
+    ignored = channels[SOURCE_ADD_MAX_PER_CMD:]
+    channels = channels[:SOURCE_ADD_MAX_PER_CMD]
     u = update.effective_user
     db = _db(context)
     user = db.get_or_create_user(u.id, u.username)
-    if db.get_user_source(user.id, channel):
-        await update.message.reply_text(f"ℹ️ Você já monitora @{channel}.")
-        return
-    max_sources = _cfg(context).max_sources
-    if db.count_active_sources(user.id) >= max_sources:
-        await update.message.reply_text(
-            f"❌ Você atingiu o limite de {max_sources} canais. Use /source_remove para liberar."
-        )
-        return
     listener = _manager(context).get(user.id)
     if listener is None or not listener.is_connected():
         await update.message.reply_text(
@@ -486,26 +498,52 @@ async def source_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             "ou refaça o /login."
         )
         return
-    try:
-        title, joined_now = await listener.join(channel, rate_limited=True)
-    except JoinRateLimited as e:
-        minutes = max(1, round(e.wait_seconds / 60))
-        await update.message.reply_text(
+    max_sources = _cfg(context).max_sources
+    lines = []
+    rate_limited, max_wait = [], 0.0
+    for channel in channels:
+        if db.get_user_source(user.id, channel):
+            lines.append(f"ℹ️ Você já monitora @{channel}.")
+            continue
+        if db.count_active_sources(user.id) >= max_sources:
+            lines.append(
+                f"❌ @{channel}: você atingiu o limite de {max_sources} canais. "
+                "Use /source_remove para liberar."
+            )
+            continue
+        try:
+            title, joined_now = await listener.join(channel, rate_limited=True)
+        except JoinRateLimited as e:
+            # Canais que a conta já segue não contam no limite, então seguimos tentando os demais.
+            rate_limited.append(channel)
+            max_wait = max(max_wait, e.wait_seconds)
+            continue
+        except Exception as e:  # noqa: BLE001
+            log.info("user=%s não entrou em @%s: %s", user.id, channel, e)
+            lines.append(
+                f"❌ Não consegui acessar @{channel}. Confira se o canal existe e é público."
+            )
+            continue
+        db.add_source(user.id, channel, title, joined_by_bot=joined_now)
+        lines.append(f"✅ Monitorando @{channel}" + (f" ({title})" if title else ""))
+    if rate_limited:
+        minutes = max(1, round(max_wait / 60))
+        names = ", ".join(f"@{c}" for c in rate_limited)
+        lines.append(
             f"⏳ Sua conta já entrou em {_cfg(context).joins_per_hour} canais na última hora. "
-            f"Para não ser marcada como spam pelo Telegram, tente @{channel} de novo em "
+            f"Para não ser marcada como spam pelo Telegram, tente {names} de novo em "
             f"~{minutes} min."
         )
-        return
-    except Exception as e:  # noqa: BLE001
-        log.info("user=%s não entrou em @%s: %s", user.id, channel, e)
-        await update.message.reply_text(
-            f"❌ Não consegui acessar @{channel}. Confira se o canal existe e é público."
+    if invalid:
+        lines.append(
+            "⚠️ Ignorado (não é um @canal público): " + ", ".join(invalid)
         )
-        return
-    db.add_source(user.id, channel, title, joined_by_bot=joined_now)
-    await update.message.reply_text(
-        f"✅ Monitorando @{channel}" + (f" ({title})" if title else "")
-    )
+    if ignored:
+        lines.append(
+            f"⚠️ Só aceito {SOURCE_ADD_MAX_PER_CMD} canais por comando. Não processados: "
+            + ", ".join(f"@{c}" for c in ignored)
+        )
+    await update.message.reply_text("\n".join(lines))
 
 
 @requires_account
