@@ -6,6 +6,7 @@ import logging
 import re
 import time
 from datetime import datetime
+from typing import Optional
 
 from telegram import (
     BotCommand,
@@ -36,6 +37,7 @@ from bot.access import (
     privacy,
     revoke_access,
 )
+from bot.catalog import find_category, load_catalog
 from bot.login import build_login_handler, logout
 from core.price import format_brl, split_max_price
 from core.timeutils import format_duration, now
@@ -66,6 +68,7 @@ HELP = (
     "/privacidade — o que é guardado e como apagar\n"
     "/apagar_dados — apaga tudo sobre você\n\n"
     "<b>Canais</b>\n\n"
+    "/canais_sugeridos — canais de ofertas recomendados, por categoria\n"
     "/source_add @canal — monitora um canal (até 5 por vez: <code>/source_add @canal1 @canal2</code>)\n"
     "/source_remove @canal — para de monitorar\n"
     "/sources — seus canais monitorados\n\n"
@@ -92,6 +95,7 @@ ADMIN_HELP = (
     "/privacidade — o que é guardado e como apagar\n"
     "/apagar_dados — apaga tudo sobre você\n\n"
     "<b>Canais</b>\n\n"
+    "/canais_sugeridos — canais de ofertas recomendados, por categoria\n"
     "/source_add @canal — monitora um canal (até 5 por vez: <code>/source_add @canal1 @canal2</code>)\n"
     "/source_remove @canal — para de monitorar\n"
     "/sources — seus canais monitorados\n\n"
@@ -467,7 +471,8 @@ async def sources(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     srcs = _db(context).list_sources(user.id, active_only=True)
     if not srcs:
         await update.message.reply_text(
-            "Você ainda não monitora nenhum canal. Use /source_add @canal."
+            "Você ainda não monitora nenhum canal. Use /canais_sugeridos para ver sugestões "
+            "ou /source_add @canal."
         )
         return
     lines = [
@@ -545,23 +550,47 @@ async def source_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     ignored = channels[SOURCE_ADD_MAX_PER_CMD:]
     channels = channels[:SOURCE_ADD_MAX_PER_CMD]
     u = update.effective_user
-    db = _db(context)
-    user = db.get_or_create_user(u.id, u.username)
-    listener = _manager(context).get(user.id)
-    if listener is None or not listener.is_connected():
-        await update.message.reply_text(
-            "⚠️ Sua conta está desconectada no momento. Tente de novo em alguns minutos "
-            "ou refaça o /login."
-        )
+    user = _db(context).get_or_create_user(u.id, u.username)
+    lines = await _join_channels(context, user.id, channels)
+    if lines is None:
+        await update.message.reply_text(DISCONNECTED_MSG)
         return
+    if invalid:
+        lines.append(
+            "⚠️ Ignorado (não é um @canal público): " + ", ".join(invalid)
+        )
+    if ignored:
+        lines.append(
+            f"⚠️ Só aceito {SOURCE_ADD_MAX_PER_CMD} canais por comando. Não processados: "
+            + ", ".join(f"@{c}" for c in ignored)
+        )
+    await update.message.reply_text("\n".join(lines))
+
+
+DISCONNECTED_MSG = (
+    "⚠️ Sua conta está desconectada no momento. Tente de novo em alguns minutos "
+    "ou refaça o /login."
+)
+
+
+async def _join_channels(context, user_id: int, channels) -> Optional[list]:
+    """Faz a conta do usuário entrar nos canais e passa a monitorá-los.
+
+    Respeita o limite total de canais e o de entradas por hora. Devolve uma linha
+    de resultado (texto puro) por canal, ou None se a conta estiver desconectada.
+    """
+    db = _db(context)
+    listener = _manager(context).get(user_id)
+    if listener is None or not listener.is_connected():
+        return None
     max_sources = _cfg(context).max_sources
     lines = []
     rate_limited, max_wait = [], 0.0
     for channel in channels:
-        if db.get_user_source(user.id, channel):
+        if db.get_user_source(user_id, channel):
             lines.append(f"ℹ️ Você já monitora @{channel}.")
             continue
-        if db.count_active_sources(user.id) >= max_sources:
+        if db.count_active_sources(user_id) >= max_sources:
             lines.append(
                 f"❌ @{channel}: você atingiu o limite de {max_sources} canais. "
                 "Use /source_remove para liberar."
@@ -575,12 +604,12 @@ async def source_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             max_wait = max(max_wait, e.wait_seconds)
             continue
         except Exception as e:  # noqa: BLE001
-            log.info("user=%s não entrou em @%s: %s", user.id, channel, e)
+            log.info("user=%s não entrou em @%s: %s", user_id, channel, e)
             lines.append(
                 f"❌ Não consegui acessar @{channel}. Confira se o canal existe e é público."
             )
             continue
-        db.add_source(user.id, channel, title, joined_by_bot=joined_now)
+        db.add_source(user_id, channel, title, joined_by_bot=joined_now)
         lines.append(f"✅ Monitorando @{channel}" + (f" ({title})" if title else ""))
     if rate_limited:
         minutes = max(1, round(max_wait / 60))
@@ -590,16 +619,97 @@ async def source_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             f"Para não ser marcada como spam pelo Telegram, tente {names} de novo em "
             f"~{minutes} min."
         )
-    if invalid:
-        lines.append(
-            "⚠️ Ignorado (não é um @canal público): " + ", ".join(invalid)
+    return lines
+
+
+# ---------------- catálogo de canais sugeridos (/canais_sugeridos) ----------------
+def _catalog(context):
+    return context.application.bot_data.get("catalog", [])
+
+
+def _catalog_menu():
+    """Texto e teclado da tela inicial do /canais_sugeridos (uma linha de botão por categoria)."""
+    return "📚 <b>Canais sugeridos</b>\nEscolha uma categoria:"
+
+
+def _catalog_menu_markup(categories) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton(c.name, callback_data=f"cat:{c.id}")] for c in categories]
+    )
+
+
+def _category_view(context, user_id: int, category, results=None):
+    """Lista os canais da categoria, marcando os que o usuário já monitora."""
+    db = _db(context)
+    lines, buttons = [], []
+    for ch in category.channels:
+        monitored = db.get_user_source(user_id, ch.channel) is not None
+        desc = f" — {html.escape(ch.description)}" if ch.description else ""
+        lines.append(("✅" if monitored else "▫️") + f" @{html.escape(ch.channel)}{desc}")
+        if not monitored:
+            buttons.append(
+                InlineKeyboardButton(f"➕ @{ch.channel}", callback_data=f"catadd:{category.id}:{ch.channel}")
+            )
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    if len(buttons) > 1:
+        rows.append([InlineKeyboardButton("➕ Adicionar todos", callback_data=f"catall:{category.id}")])
+    rows.append([InlineKeyboardButton("⬅️ Categorias", callback_data="cat:back")])
+    text = f"<b>{html.escape(category.name)}</b>\n" + "\n".join(lines)
+    if not buttons:
+        text += "\n\nVocê já monitora todos os canais desta categoria. 🎉"
+    if results:
+        text = "\n".join(html.escape(r) for r in results) + "\n\n" + text
+    return text, InlineKeyboardMarkup(rows)
+
+
+@requires_account
+async def catalog_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    categories = _catalog(context)
+    if not categories:
+        await update.message.reply_text(
+            "Ainda não há canais sugeridos. Use /source_add @canal para adicionar os seus."
         )
-    if ignored:
-        lines.append(
-            f"⚠️ Só aceito {SOURCE_ADD_MAX_PER_CMD} canais por comando. Não processados: "
-            + ", ".join(f"@{c}" for c in ignored)
+        return
+    await update.message.reply_text(
+        _catalog_menu(), reply_markup=_catalog_menu_markup(categories), parse_mode=ParseMode.HTML
+    )
+
+
+async def on_catalog_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Botões do /canais_sugeridos: cat:<id> | cat:back | catadd:<id>:<canal> | catall:<id>."""
+    q = update.callback_query
+    db = _db(context)
+    user = db.get_or_create_user(q.from_user.id, q.from_user.username)
+    approved = q.from_user.id == _cfg(context).owner_id or user.approval == "approved"
+    if not approved or not db.has_active_account(user.id):
+        await q.answer("Conecte sua conta com /login para adicionar canais.", show_alert=True)
+        return
+    categories = _catalog(context)
+    action, _, rest = (q.data or "").partition(":")
+    if action == "cat" and rest == "back":
+        await q.answer()
+        await q.edit_message_text(
+            _catalog_menu(), reply_markup=_catalog_menu_markup(categories), parse_mode=ParseMode.HTML
         )
-    await update.message.reply_text("\n".join(lines))
+        return
+    cid, _, channel = rest.partition(":")
+    category = find_category(categories, cid)
+    if category is None:
+        await q.answer("Essa categoria não existe mais. Use /canais_sugeridos de novo.", show_alert=True)
+        return
+    results = None
+    if action in ("catadd", "catall"):
+        if action == "catadd":
+            targets = [channel] if any(c.channel == channel for c in category.channels) else []
+        else:
+            targets = [c.channel for c in category.channels if not db.get_user_source(user.id, c.channel)]
+        results = await _join_channels(context, user.id, targets) if targets else []
+        if results is None:
+            await q.answer(DISCONNECTED_MSG, show_alert=True)
+            return
+    await q.answer()
+    text, markup = _category_view(context, user.id, category, results)
+    await q.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
 @requires_account
@@ -725,14 +835,16 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 # Menu de comandos do Telegram (botão "Menu" e sugestões ao digitar "/").
 USER_COMMANDS = [
+    ("help", "Ajuda com todos os comandos"),
     ("add", "Cadastra alertas, separe por vírgula (ex.: /add rtx 4070, iPhone <9000)"),
-    ("list", "Lista seus alertas"),
     ("remove", "Remove alertas pelo nº ou palavra (ex.: /remove 1 2 3)"),
+    ("source_add", "Monitora canais (até 5 por vez: /source_add @c1 @c2)"),
+    ("sources", "Seus canais monitorados"),
+    ("source_remove", "Para de monitorar um canal"),
+    ("list", "Lista seus alertas"),
     ("replace", "Corrige um alerta (ex.: /replace 2 rtx 4070)"),
     ("clear", "Apaga todos os alertas"),
-    ("source_add", "Monitora canais (até 5 por vez: /source_add @c1 @c2)"),
-    ("source_remove", "Para de monitorar um canal"),
-    ("sources", "Seus canais monitorados"),
+    ("canais_sugeridos", "Canais de ofertas recomendados, por categoria"),
     ("pause", "Pausa as notificações"),
     ("resume", "Retoma as notificações"),
     ("settings", "Horário silencioso e preferências"),
@@ -742,7 +854,6 @@ USER_COMMANDS = [
     ("logout", "Desconecta sua conta"),
     ("privacidade", "O que é guardado e como apagar"),
     ("apagar_dados", "Apaga tudo sobre você"),
-    ("help", "Ajuda com todos os comandos"),
 ]
 
 ADMIN_COMMANDS = [
@@ -771,6 +882,7 @@ def register_handlers(application: Application, db, config, manager, cipher) -> 
     application.bot_data["config"] = config
     application.bot_data["manager"] = manager
     application.bot_data["cipher"] = cipher
+    application.bot_data["catalog"] = load_catalog()
 
     # Login primeiro: enquanto a conversa está ativa, ela recebe as mensagens de texto.
     application.add_handler(build_login_handler())
@@ -787,6 +899,7 @@ def register_handlers(application: Application, db, config, manager, cipher) -> 
     application.add_handler(CommandHandler("resume", resume))
     application.add_handler(CommandHandler("settings", settings))
     application.add_handler(CommandHandler("sources", sources))
+    application.add_handler(CommandHandler("canais_sugeridos", catalog_cmd))
     application.add_handler(CommandHandler("stats", stats))
     application.add_handler(CommandHandler("sugestao", suggest))
 
@@ -802,5 +915,6 @@ def register_handlers(application: Application, db, config, manager, cipher) -> 
 
     application.add_handler(CallbackQueryHandler(on_access_callback, pattern=r"^access:"))
     application.add_handler(CallbackQueryHandler(on_erase_callback, pattern=r"^erase:"))
+    application.add_handler(CallbackQueryHandler(on_catalog_callback, pattern=r"^cat(add|all)?:"))
     application.add_handler(CallbackQueryHandler(on_callback))
     application.add_error_handler(on_error)
