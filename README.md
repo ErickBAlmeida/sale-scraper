@@ -77,8 +77,19 @@ vira a conta do admin automaticamente — sem precisar refazer o login.
    Telegram e digite-o **com espaços** (`1 2 3 4 5`; sem espaços o Telegram bloqueia o código).
    Se a conta tiver verificação em duas etapas, o bot pede a senha. As mensagens com
    código e senha são apagadas na hora.
-2. `/source_add @canal` — monitora um canal público (a sua conta entra nele, se ainda não segue).
+2. `/canais_sugeridos` — escolhe canais sugeridos por categoria, com botões (um a um ou "Adicionar todos").
+   Ou `/source_add @canal` (até 5 por vez) para qualquer canal público (a sua conta entra nele, se ainda não segue).
 3. `/add iPhone 18` ou `/add iPhone 18 <10000` (com preço máximo).
+
+**Canais sugeridos:** a lista do `/canais_sugeridos` fica em [`catalogo_canais.json`](catalogo_canais.json).
+Para mudar, edite o arquivo e faça o deploy (o bot lê ao iniciar). Categorias sem canais não aparecem.
+
+```json
+{"categorias": [
+  {"id": "tech", "nome": "💻 Tecnologia",
+   "canais": [{"canal": "@nomedocanal", "descricao": "texto curto opcional"}]}
+]}
+```
 
 **Demais comandos:** `/list`, `/remove 2`, `/replace 2 rtx 4070` (corrige o alerta nº 2), `/clear`, `/pause`, `/resume`, `/settings`,
 `/sources`, `/source_remove @canal`, `/stats`, `/logout`, `/help`.

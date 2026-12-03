@@ -1,0 +1,24 @@
+{
+  "categorias": [
+    {
+      "id": "tech",
+      "nome": "💻 Tecnologia",
+      "canais": [
+        {"canal": "@coruja_ofertas", "descricao": "Coruja Ofertas"},
+        {"canal": "@escolhasegura", "descricao": "EscolhaSegura"},
+        {"canal": "@fraguas84oficial", "descricao": "Fraguas84 Promoções"},
+        {"canal": "@ofertasadrenaline", "descricao": "Ofertas Adrenaline"},
+        {"canal": "@poisonpromos", "descricao": "Poison promoções"},
+        {"canal": "@promotop", "descricao": "PromoTop"},
+        {"canal": "@tecnoarthardware", "descricao": "TecnoArt, promoções de hardware"}
+      ]
+    },
+    {
+      "id": "geral",
+      "nome": "🛒 Generalistas",
+      "canais": [
+        {"canal": "@linksbrazil", "descricao": "LinksBR Promoções"}
+      ]
+    }
+  ]
+}
