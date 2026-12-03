@@ -7,7 +7,15 @@ import re
 import time
 from datetime import datetime
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MenuButtonCommands,
+    Update,
+)
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, RetryAfter, TelegramError
 from telegram.ext import (
@@ -713,6 +721,49 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # ---------------- erro global ----------------
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.exception("Erro não tratado em handler", exc_info=context.error)
+
+
+# Menu de comandos do Telegram (botão "Menu" e sugestões ao digitar "/").
+USER_COMMANDS = [
+    ("add", "Cadastra alertas, separe por vírgula (ex.: /add rtx 4070, iPhone <9000)"),
+    ("list", "Lista seus alertas"),
+    ("remove", "Remove alertas pelo nº ou palavra (ex.: /remove 1 2 3)"),
+    ("replace", "Corrige um alerta (ex.: /replace 2 rtx 4070)"),
+    ("clear", "Apaga todos os alertas"),
+    ("source_add", "Monitora canais (até 5 por vez: /source_add @c1 @c2)"),
+    ("source_remove", "Para de monitorar um canal"),
+    ("sources", "Seus canais monitorados"),
+    ("pause", "Pausa as notificações"),
+    ("resume", "Retoma as notificações"),
+    ("settings", "Horário silencioso e preferências"),
+    ("stats", "Quantos alertas você recebeu"),
+    ("sugestao", "Envia uma sugestão para o desenvolvedor"),
+    ("login", "Conecta sua conta do Telegram"),
+    ("logout", "Desconecta sua conta"),
+    ("privacidade", "O que é guardado e como apagar"),
+    ("apagar_dados", "Apaga tudo sobre você"),
+    ("help", "Ajuda com todos os comandos"),
+]
+
+ADMIN_COMMANDS = [
+    ("status", "Saúde do bot"),
+    ("broadcast", "Envia mensagem para todos os usuários"),
+    ("pendentes", "Pedidos de acesso pendentes"),
+    ("revogar_acesso", "Revoga o acesso de um usuário"),
+]
+
+
+async def setup_command_menu(bot, owner_id: int) -> None:
+    """Registra no Telegram a lista de comandos: a padrão para todos e, no chat do
+    admin, a mesma lista com os comandos de admin no fim."""
+    user_cmds = [BotCommand(c, d) for c, d in USER_COMMANDS]
+    admin_cmds = user_cmds + [BotCommand(c, d) for c, d in ADMIN_COMMANDS]
+    try:
+        await bot.set_my_commands(user_cmds, scope=BotCommandScopeDefault())
+        await bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(owner_id))
+        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+    except TelegramError as e:
+        log.warning("Não consegui registrar o menu de comandos: %s", e)
 
 
 def register_handlers(application: Application, db, config, manager, cipher) -> None:
