@@ -24,6 +24,7 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    filters,
 )
 
 from bot.access import (
@@ -233,11 +234,17 @@ async def suggest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("💡 Valeu pela sugestão! Ela foi enviada para o desenvolvedor.")
 
 
-def _command_lines(update: Update, context) -> list:
-    """Linhas do texto após o comando (o context.args perde as quebras de linha)."""
+def _command_body(update: Update, context) -> str:
+    """Texto após o comando, como foi digitado (o context.args perde as quebras de linha)."""
     text = getattr(update.message, "text", None) or ""
     parts = text.split(maxsplit=1)
     body = parts[1] if len(parts) > 1 else " ".join(context.args)
+    return body.strip()
+
+
+def _command_lines(update: Update, context) -> list:
+    """Linhas não vazias do texto após o comando."""
+    body = _command_body(update, context)
     return [line.strip() for line in body.splitlines() if line.strip()]
 
 
@@ -738,7 +745,7 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_admin(update, context):
         await update.message.reply_text("⛔ Comando restrito ao administrador.")
         return
-    msg = " ".join(context.args).strip()
+    msg = _command_body(update, context)   # mantém quebras de linha e linhas em branco
     if not msg:
         await update.message.reply_text("Uso: /broadcast <mensagem>")
         return
@@ -877,6 +884,13 @@ async def setup_command_menu(bot, owner_id: int) -> None:
         log.warning("Não consegui registrar o menu de comandos: %s", e)
 
 
+def _command(name, callback) -> CommandHandler:
+    """Comando que só responde a mensagens novas. Por padrão o PTB também roda o
+    comando quando a mensagem é editada (e aí update.message vem None); editar um
+    /broadcast, por exemplo, mandaria tudo de novo para todos."""
+    return CommandHandler(name, callback, filters=filters.UpdateType.MESSAGE)
+
+
 def register_handlers(application: Application, db, config, manager, cipher) -> None:
     application.bot_data["db"] = db
     application.bot_data["config"] = config
@@ -886,32 +900,32 @@ def register_handlers(application: Application, db, config, manager, cipher) -> 
 
     # Login primeiro: enquanto a conversa está ativa, ela recebe as mensagens de texto.
     application.add_handler(build_login_handler())
-    application.add_handler(CommandHandler("logout", logout))
+    application.add_handler(_command("logout", logout))
 
-    application.add_handler(CommandHandler("start", start))
-    application.add_handler(CommandHandler("help", help_cmd))
-    application.add_handler(CommandHandler("add", add))
-    application.add_handler(CommandHandler("list", list_kw))
-    application.add_handler(CommandHandler("remove", remove))
-    application.add_handler(CommandHandler("replace", replace))
-    application.add_handler(CommandHandler("clear", clear))
-    application.add_handler(CommandHandler("pause", pause))
-    application.add_handler(CommandHandler("resume", resume))
-    application.add_handler(CommandHandler("settings", settings))
-    application.add_handler(CommandHandler("sources", sources))
-    application.add_handler(CommandHandler("canais_sugeridos", catalog_cmd))
-    application.add_handler(CommandHandler("stats", stats))
-    application.add_handler(CommandHandler("sugestao", suggest))
+    application.add_handler(_command("start", start))
+    application.add_handler(_command("help", help_cmd))
+    application.add_handler(_command("add", add))
+    application.add_handler(_command("list", list_kw))
+    application.add_handler(_command("remove", remove))
+    application.add_handler(_command("replace", replace))
+    application.add_handler(_command("clear", clear))
+    application.add_handler(_command("pause", pause))
+    application.add_handler(_command("resume", resume))
+    application.add_handler(_command("settings", settings))
+    application.add_handler(_command("sources", sources))
+    application.add_handler(_command("canais_sugeridos", catalog_cmd))
+    application.add_handler(_command("stats", stats))
+    application.add_handler(_command("sugestao", suggest))
 
-    application.add_handler(CommandHandler("source_add", source_add))
-    application.add_handler(CommandHandler("source_remove", source_remove))
-    application.add_handler(CommandHandler("broadcast", broadcast))
-    application.add_handler(CommandHandler("status", status))
-    application.add_handler(CommandHandler("pendentes", pending))
-    application.add_handler(CommandHandler("revogar_acesso", revoke_access))
+    application.add_handler(_command("source_add", source_add))
+    application.add_handler(_command("source_remove", source_remove))
+    application.add_handler(_command("broadcast", broadcast))
+    application.add_handler(_command("status", status))
+    application.add_handler(_command("pendentes", pending))
+    application.add_handler(_command("revogar_acesso", revoke_access))
 
-    application.add_handler(CommandHandler("privacidade", privacy))
-    application.add_handler(CommandHandler("apagar_dados", erase_data))
+    application.add_handler(_command("privacidade", privacy))
+    application.add_handler(_command("apagar_dados", erase_data))
 
     application.add_handler(CallbackQueryHandler(on_access_callback, pattern=r"^access:"))
     application.add_handler(CallbackQueryHandler(on_erase_callback, pattern=r"^erase:"))

@@ -373,20 +373,21 @@ async def logout(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def build_login_handler() -> ConversationHandler:
+    new = filters.UpdateType.MESSAGE  # ignora mensagens editadas (ex.: editar o código)
     cancel_handlers = [
-        CommandHandler("cancel", cancel),
-        MessageHandler(filters.Regex(f"^{CANCEL_LABEL}$"), cancel),
+        CommandHandler("cancel", cancel, filters=new),
+        MessageHandler(new & filters.Regex(f"^{CANCEL_LABEL}$"), cancel),
     ]
-    text = filters.TEXT & ~filters.COMMAND
+    text = new & filters.TEXT & ~filters.COMMAND
     return ConversationHandler(
-        entry_points=[CommandHandler("login", login_start)],
+        entry_points=[CommandHandler("login", login_start, filters=new)],
         states={
-            PHONE: [MessageHandler(filters.CONTACT, got_contact), *cancel_handlers[1:],
+            PHONE: [MessageHandler(new & filters.CONTACT, got_contact), *cancel_handlers[1:],
                     MessageHandler(text, phone_text)],
             CODE: [*cancel_handlers[1:], MessageHandler(text, got_code)],
             PASSWORD: [MessageHandler(text, got_password)],
         },
-        fallbacks=[*cancel_handlers, CommandHandler("login", login_start)],
+        fallbacks=[*cancel_handlers, CommandHandler("login", login_start, filters=new)],
         allow_reentry=True,
         name="login",
     )

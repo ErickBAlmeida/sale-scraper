@@ -331,6 +331,17 @@ def test_broadcast_only_reaches_approved(w):
     assert [c for c, _ in w.bot.sent] == [321]
 
 
+def test_broadcast_keeps_line_breaks(w):
+    from bot.handlers import broadcast
+
+    w.db.set_approval(w.db.get_or_create_user(321, "ok").id, "approved")
+    w.bot.sent.clear()
+    update = w.update(OWNER)
+    update.message.text = "/broadcast 📢 Novidades!\n\n• item 1\n• item 2"
+    asyncio.run(broadcast(update, w.ctx(["📢", "Novidades!", "•", "item", "1", "•", "item", "2"])))
+    assert w.bot.sent == [(321, "📢 Novidades!\n\n• item 1\n• item 2")]
+
+
 # ---------------- /sugestao ----------------
 def _approve(w, chat_id=USER):
     w.db.set_approval(w.db.get_or_create_user(chat_id, "fulano").id, "approved")
