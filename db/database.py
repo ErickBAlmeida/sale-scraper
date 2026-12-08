@@ -5,7 +5,7 @@ os dados possam ser usados fora do escopo da sessão sem lazy-loading.
 """
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import List, Optional, Tuple
 
@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from core.dedup import OfferFingerprint
+from core.excludes import from_column, is_excluded, split_excludes, to_column
 from core.matching import matches as term_matches
 from core.price import split_max_price, within_max
 from core.text import normalize
@@ -41,6 +42,7 @@ class KeywordDTO:
     term: str
     raw_term: str
     max_price: Optional[float] = None
+    excludes: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -107,6 +109,15 @@ class Database:
         self._migrate_max_price()
         self._migrate_sources_per_user(owner_chat_id)
         self._migrate_sent_alert_fingerprint()
+        self._migrate_keyword_excludes()
+
+    def _migrate_keyword_excludes(self) -> None:
+        """Bancos anteriores às palavras de exclusão: cria keywords.excludes."""
+        with self.engine.begin() as conn:
+            cols = {row[1] for row in conn.execute(text("PRAGMA table_info(keywords)"))}
+            if "excludes" not in cols:
+                conn.execute(text("ALTER TABLE keywords ADD COLUMN excludes VARCHAR(200)"))
+                log.info("Migração: coluna keywords.excludes criada")
 
     def _migrate_sent_alert_fingerprint(self) -> None:
         """Bancos anteriores à dedup entre canais: cria as colunas da impressão
@@ -385,16 +396,20 @@ class Database:
         raw: str,
         max_keywords: int,
         max_price: Optional[float] = None,
+        excludes: Optional[List[str]] = None,
     ) -> str:
-        """Retorna 'ok', 'dup', 'updated' (mesmo item, novo preço máximo) ou 'limit'."""
+        """Retorna 'ok', 'dup', 'updated' (mesmo item, novo preço máximo ou novas
+        exclusões) ou 'limit'."""
+        excl = to_column(excludes or [])
         with self.Session() as s:
             existing = s.scalar(
                 select(Keyword).where(Keyword.user_id == user_id, Keyword.term == term)
             )
             if existing:
-                if existing.max_price == max_price:
+                if existing.max_price == max_price and existing.excludes == excl:
                     return "dup"
                 existing.max_price = max_price
+                existing.excludes = excl
                 existing.raw_term = raw
                 s.commit()
                 return "updated"
@@ -409,6 +424,7 @@ class Database:
                     term=term,
                     raw_term=raw,
                     max_price=max_price,
+                    excludes=excl,
                     created_at=now_iso(self.tz),
                 )
             )
@@ -424,7 +440,10 @@ class Database:
             rows = s.scalars(
                 select(Keyword).where(Keyword.user_id == user_id).order_by(Keyword.id)
             ).all()
-            return [KeywordDTO(k.id, k.term, k.raw_term, k.max_price) for k in rows]
+            return [
+                KeywordDTO(k.id, k.term, k.raw_term, k.max_price, from_column(k.excludes))
+                for k in rows
+            ]
 
     def remove_keyword(self, user_id: int, arg: str) -> bool:
         """Remove por número (ordem do /list) ou pela própria palavra."""
@@ -435,7 +454,8 @@ class Database:
             if 0 <= idx < len(kws):
                 target = kws[idx]
         if target is None:
-            narg = normalize(split_max_price(arg)[0])  # aceita "/remove ryzen 5 5500 <500"
+            # aceita "/remove ryzen 5 5500 <500" e "/remove ram ddr4 -notebook"
+            narg = normalize(split_max_price(split_excludes(arg)[0])[0])
             for k in kws:
                 if k.term == narg:
                     target = k
@@ -455,10 +475,12 @@ class Database:
         raw: str,
         max_price: Optional[float] = None,
         keep_price: bool = True,
+        excludes: Optional[List[str]] = None,
     ) -> Tuple[str, Optional[KeywordDTO]]:
         """Troca o texto do alerta nº `position` (ordem do /list), mantendo a posição.
 
         Com keep_price=True o preço máximo atual é preservado; senão usa `max_price`.
+        `excludes` None mantém as exclusões atuais; uma lista as substitui.
         Retorna (status, alerta antigo): 'ok', 'not_found' ou 'dup' (já existe outro
         alerta com o novo texto).
         """
@@ -477,6 +499,8 @@ class Database:
             kw.raw_term = raw
             if not keep_price:
                 kw.max_price = max_price
+            if excludes is not None:
+                kw.excludes = to_column(excludes)
             try:
                 s.commit()
             except IntegrityError:
@@ -509,6 +533,7 @@ class Database:
                     Keyword.term,
                     Keyword.raw_term,
                     Keyword.max_price,
+                    Keyword.excludes,
                     User.chat_id,
                     User.quiet_start,
                     User.quiet_end,
@@ -518,7 +543,11 @@ class Database:
                 .order_by(Keyword.id)
             ).all()
         for r in rows:
-            if term_matches(normalized_text, r.term) and within_max(price, r.max_price):
+            if (
+                term_matches(normalized_text, r.term)
+                and within_max(price, r.max_price)
+                and not is_excluded(normalized_text, from_column(r.excludes))
+            ):
                 return MatchDTO(
                     user_id, r.chat_id, r.term, r.raw_term, r.quiet_start, r.quiet_end, r.max_price
                 )

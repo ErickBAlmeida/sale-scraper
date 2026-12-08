@@ -80,6 +80,8 @@ vira a conta do admin automaticamente — sem precisar refazer o login.
 2. `/canais_sugeridos` — escolhe canais sugeridos por categoria, com botões (um a um ou "Adicionar todos").
    Ou `/source_add @canal` (até 5 por vez) para qualquer canal público (a sua conta entra nele, se ainda não segue).
 3. `/add iPhone 18` ou `/add iPhone 18 <10000` (com preço máximo).
+   Para descartar posts com uma palavra, use `-palavra`: `/add ram ddr4 8gb -notebook <450`
+   (até 5 exclusões por alerta; o `/replace` também aceita).
 
 **Canais sugeridos:** a lista do `/canais_sugeridos` fica em [`catalogo_canais.json`](catalogo_canais.json).
 Para mudar, edite o arquivo e faça o deploy (o bot lê ao iniciar). Categorias sem canais não aparecem.

@@ -32,6 +32,8 @@ class Keyword(Base):
     term: Mapped[str] = mapped_column(String(80), index=True)   # normalizado
     raw_term: Mapped[str] = mapped_column(String(80))           # como o usuário digitou
     max_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)  # None = sem limite
+    # Palavras de exclusao normalizadas, separadas por espaco (None = nenhuma)
+    excludes: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     created_at: Mapped[str] = mapped_column(String(40))
 
     __table_args__ = (UniqueConstraint("user_id", "term", name="uq_user_term"),)

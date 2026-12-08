@@ -40,6 +40,7 @@ from bot.access import (
 )
 from bot.catalog import find_category, load_catalog
 from bot.login import build_login_handler, logout
+from core.excludes import normalize_excludes, split_excludes, validate_excludes
 from core.price import format_brl, split_max_price
 from core.timeutils import format_duration, now
 from core.validation import validate_keyword
@@ -77,6 +78,7 @@ HELP = (
     "/add &lt;palavra&gt; — cadastra um alerta (ex.: <code>/add iPhone 18</code>)\n"
     "   com preço máximo: <code>/add iPhone 18 &lt;10000</code> (só avisa até R$ 10000)\n"
     "   vários de uma vez: separe por vírgula (<code>/add rtx 4070, air fryer &lt;400</code>) ou um por linha\n"
+    "   sem notebook: <code>/add ram ddr4 8gb -notebook</code> (o - descarta posts com essa palavra)\n"
     "/list — lista seus alertas\n"
     "/remove &lt;nº|palavra&gt; — remove alertas (ex.: <code>/remove 1 2 3</code>)\n"
     "/replace &lt;nº&gt; &lt;novo texto&gt; — corrige um alerta (ex.: <code>/replace 2 rtx 4070</code>)\n"
@@ -104,6 +106,7 @@ ADMIN_HELP = (
     "/add &lt;palavra&gt; — cadastra um alerta (ex.: <code>/add iPhone 18</code>)\n"
     "   com preço máximo: <code>/add iPhone 18 &lt;10000</code> (só avisa até R$ 10000)\n"
     "   vários de uma vez: separe por vírgula (<code>/add rtx 4070, air fryer &lt;400</code>) ou um por linha\n"
+    "   sem notebook: <code>/add ram ddr4 8gb -notebook</code> (o - descarta posts com essa palavra)\n"
     "/list — lista seus alertas\n"
     "/remove &lt;nº|palavra&gt; — remove alertas (ex.: <code>/remove 1 2 3</code>)\n"
     "/replace &lt;nº&gt; &lt;novo texto&gt; — corrige um alerta (ex.: <code>/replace 2 rtx 4070</code>)\n"
@@ -261,6 +264,7 @@ ADD_USAGE = (
     "Uso: /add <palavra-chave> [<preço máximo]\n"
     "Ex.: /add iPhone 18\n"
     "Ex.: /add iPhone 18 <10000\n"
+    "Ex.: /add ram ddr4 8gb -notebook <450 (o - descarta posts com essa palavra)\n"
     "Vários de uma vez, separados por vírgula (/add rtx 4070, air fryer <400) "
     "ou um por linha:\n"
     "/add iPhone 18 <10000\n"
@@ -269,19 +273,49 @@ ADD_USAGE = (
 )
 
 
-def _add_one(context, user_id: int, line: str) -> str:
-    """Cadastra um alerta a partir de uma linha do /add; devolve a mensagem (HTML)."""
-    raw, max_price = split_max_price(line)
-    prefix = f"<i>{html.escape(line)}</i>: "
+def _parse_alert(text: str):
+    """Separa item, exclusões (-palavra) e preço máximo de um alerta.
+
+    Retorna (raw, term, excludes, max_price, erro). Com erro, os demais campos são None.
+    """
+    fail = (None, None, None, None)
+    rest, excl_words = split_excludes(text)
+    raw, max_price = split_max_price(rest)
     if not raw:
-        return f"❌ {prefix}informe o item antes do preço."
+        return (*fail, "informe o item antes do preço e das exclusões.")
     if max_price is not None and max_price <= 0:
-        return f"❌ {prefix}o preço máximo precisa ser maior que zero."
+        return (*fail, "o preço máximo precisa ser maior que zero.")
     term, err = validate_keyword(raw)
     if err:
-        return f"❌ {prefix}a palavra-chave {html.escape(err)}"
-    status = _db(context).add_keyword(user_id, term, raw, _cfg(context).max_keywords, max_price)
-    limit = f" até {format_brl(max_price)}" if max_price is not None else ""
+        return (*fail, f"a palavra-chave {err}")
+    excludes = normalize_excludes(excl_words)
+    err = validate_excludes(excludes)
+    if err:
+        return (*fail, f"o alerta {err}")
+    if any(w in term.split() for w in excludes):
+        return (*fail, "a mesma palavra não pode estar no item e na exclusão.")
+    return raw, term, excludes, max_price, None
+
+
+def _kw_details(max_price, excludes) -> str:
+    """Sufixo (HTML) com exclusões e preço máximo: ' — sem: notebook — até R$ 450,00'."""
+    out = ""
+    if excludes:
+        out += " — sem: " + html.escape(", ".join(excludes))
+    if max_price is not None:
+        out += f" — até {format_brl(max_price)}"
+    return out
+
+
+def _add_one(context, user_id: int, line: str) -> str:
+    """Cadastra um alerta a partir de uma linha do /add; devolve a mensagem (HTML)."""
+    raw, term, excludes, max_price, err = _parse_alert(line)
+    if err:
+        return f"❌ <i>{html.escape(line)}</i>: {html.escape(err)}"
+    status = _db(context).add_keyword(
+        user_id, term, raw, _cfg(context).max_keywords, max_price, excludes
+    )
+    limit = _kw_details(max_price, excludes)
     name = html.escape(raw)
     if status == "limit":
         return (
@@ -291,8 +325,9 @@ def _add_one(context, user_id: int, line: str) -> str:
     if status == "dup":
         return f'ℹ️ Você já tem um alerta para "{name}"{limit}.'
     if status == "updated":
-        novo = f"preço máximo {format_brl(max_price)}" if max_price is not None else "sem limite de preço"
-        return f'🔄 Alerta "{name}" atualizado: {novo}.'
+        preco = f"até {format_brl(max_price)}" if max_price is not None else "sem limite de preço"
+        excl = "sem: " + html.escape(", ".join(excludes)) if excludes else "sem exclusões"
+        return f'🔄 Alerta "{name}" atualizado: {preco}, {excl}.'
     return f'✅ Alerta "{name}"{limit} criado.'
 
 
@@ -317,8 +352,7 @@ async def add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 def _format_keywords(kws, title: str) -> str:
     """Lista numerada (HTML) dos alertas, na mesma ordem usada pelo /remove <número>."""
     lines = [
-        f"{i + 1}. {html.escape(k.raw_term)}"
-        + (f" — até {format_brl(k.max_price)}" if k.max_price is not None else "")
+        f"{i + 1}. {html.escape(k.raw_term)}{_kw_details(k.max_price, k.excludes)}"
         for i, k in enumerate(kws)
     ]
     return title + "\n" + "\n".join(lines)
@@ -378,31 +412,26 @@ async def remove(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @requires_account
 async def replace(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     usage = (
-        "Uso: /replace <nº> <novo texto> [<preço máximo]\n"
+        "Uso: /replace <nº> <novo texto> [-exclusão] [<preço máximo]\n"
         "Ex.: /replace 2 rtx 4070\n"
         "Ex.: /replace 2 iphone 18 <9000\n"
-        "Sem preço, o preço máximo atual é mantido. Veja os números em /list."
+        "Ex.: /replace 3 ram ddr4 8gb -notebook\n"
+        "Sem preço ou sem exclusões, os atuais são mantidos. Veja os números em /list."
     )
     if len(context.args) < 2 or not context.args[0].isdigit():
         await update.message.reply_text(usage)
         return
     position = int(context.args[0])
     full = " ".join(context.args[1:]).strip()
-    raw, max_price = split_max_price(full)
-    if not raw:
-        await update.message.reply_text("❌ Informe o novo texto antes do preço.\n" + usage)
-        return
-    if max_price is not None and max_price <= 0:
-        await update.message.reply_text("❌ O preço máximo precisa ser maior que zero.")
-        return
-    term, err = validate_keyword(raw)
+    raw, term, excludes, max_price, err = _parse_alert(full)
     if err:
-        await update.message.reply_text(f"❌ A palavra-chave {err}")
+        await update.message.reply_text(f"❌ {err[0].upper()}{err[1:]}\n\n{usage}")
         return
     u = update.effective_user
     user = _db(context).get_or_create_user(u.id, u.username)
     status, old = _db(context).replace_keyword(
-        user.id, position, term, raw, max_price, keep_price=max_price is None
+        user.id, position, term, raw, max_price, keep_price=max_price is None,
+        excludes=excludes or None,
     )
     if status == "not_found":
         await update.message.reply_text(f"❌ Não existe o alerta nº {position}. Veja /list.")
