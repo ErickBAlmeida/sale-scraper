@@ -1,3 +1,5 @@
+name: sale-scraper
+
 services:
   bot:
     build:
