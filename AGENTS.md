@@ -40,7 +40,7 @@ contas são criptografadas com Fernet (`SESSION_KEY`).
 pip install -r requirements.txt pytest
 pytest -q                 # roda tudo; precisa passar antes de qualquer commit
 python main.py            # roda local (exige .env preenchido — veja .env.example)
-docker compose up -d --build
+docker compose -f docker/docker-compose.yml up -d --build
 ```
 
 Os testes não usam rede nem `.env`: criam um `Database` em `tmp_path` e usam os fakes.
@@ -82,3 +82,4 @@ O `conftest.py` vazio na raiz só existe para colocar a raiz no `sys.path`.
   `feat: Permite palavras de exclusão nos alertas (-palavra)`,
   `fix: Mantém quebras de linha no /broadcast ...`. Prefixos usados: `feat`, `fix`, `chore`, `ci`.
 - Não adicione `Co-Authored-By` de IA nos commits/PRs.
+- Permito que faça commit, pushs e Pull Requests contanto que seja solicitado.

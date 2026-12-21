@@ -77,18 +77,18 @@ jobs:
             echo "Versão: $(git rev-parse --short HEAD)"
 
             echo "==> Build e restart do container"
-            docker compose up -d --build --remove-orphans
+            docker compose -f docker/docker-compose.yml up -d --build --remove-orphans
 
             echo "==> Verificando se o bot subiu"
             sleep 20
-            if ! docker compose ps --status running --services | grep -qx bot \
+            if ! docker compose -f docker/docker-compose.yml ps --status running --services | grep -qx bot \
                || [ "$(docker inspect -f '{{.RestartCount}}' sale_scraper)" != "0" ]; then
               echo "ERRO: o bot não está rodando de forma estável."
-              docker compose ps
-              docker compose logs --tail 50 bot
+              docker compose -f docker/docker-compose.yml ps
+              docker compose -f docker/docker-compose.yml logs --tail 50 bot
               exit 1
             fi
-            docker compose logs --tail 15 bot
+            docker compose -f docker/docker-compose.yml logs --tail 15 bot
 
             echo "==> Limpando imagens e cache de build"
             docker image prune -f

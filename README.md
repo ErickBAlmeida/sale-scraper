@@ -56,13 +56,13 @@ python main.py
 
 **Docker:**
 ```bash
-docker compose up -d --build
-docker compose logs -f
+docker compose -f docker/docker-compose.yml up -d --build
+docker compose -f docker/docker-compose.yml logs -f
 ```
 
 O volume `./data` persiste banco SQLite (com as sessões criptografadas) e logs.
 `restart: "no"`: o container **não** inicia sozinho (nem após reboot ou crash).
-Suba manualmente com `docker compose up -d` ou pelo ▶ no Docker Desktop.
+Suba manualmente com `docker compose -f docker/docker-compose.yml up -d` ou pelo ▶ no Docker Desktop.
 Para rodar 24/7 sem supervisão, troque para `restart: unless-stopped`.
 
 **Migração de instalações antigas:** na primeira execução desta versão, os canais
@@ -129,9 +129,3 @@ Quem bloqueia o bot tem a sessão encerrada e apagada automaticamente.
 pip install pytest
 pytest -q
 ```
-
-## Infra sugerida (grátis/baixo custo)
-
-**Oracle Cloud — Always Free VM** (ARM, nunca dorme, disco persistente) rodando
-o `docker compose`. Alternativas: Raspberry Pi em casa, Fly.io, VPS Hetzner/Contabo.
-Faça backup periódico de `data/*.sqlite` **e** do `.env` (sem a `SESSION_KEY` o backup não serve).
