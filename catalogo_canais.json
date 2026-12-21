@@ -11,14 +11,24 @@
         {"canal": "@ofertasadrenaline", "descricao": "Ofertas Adrenaline"},
         {"canal": "@poisonpromos", "descricao": "Poison promoções"},
         {"canal": "@promotop", "descricao": "PromoTop"},
-        {"canal": "@tecnoarthardware", "descricao": "TecnoArt, promoções de hardware"}
+        {"canal": "@tecnoarthardware", "descricao": "TecnoArt, promoções de hardware"},
+        {"canal": "@hardwareredesbrasil", "descricao": "Hardware, PC custo-benefício e tecnologia"}
+      ]
+    },
+    {
+      "id": "jogos",
+      "nome": "🎮 Jogos e PC Gamer",
+      "canais": [
+        {"canal": "@GamePlaysCassi", "descricao": "Ofertas de games e tecnologia"},
+        {"canal": "@TJGOFERTASs", "descricao": "Promoções de jogos e itens gamer"}
       ]
     },
     {
       "id": "geral",
       "nome": "🛒 Generalistas",
       "canais": [
-        {"canal": "@linksbrazil", "descricao": "LinksBR Promoções"}
+        {"canal": "@linksbrazil", "descricao": "LinksBR Promoções"},
+        {"canal": "@PROMOSGERAISTJ", "descricao": "Ofertas gerais e cupons"}
       ]
     }
   ]
