@@ -51,8 +51,6 @@ class AccountListener:
         # Contadores desde que o listener iniciou (zeram a cada restart). Usados no /status.
         self.started_at = now(config.timezone)
         self.msgs_received = 0
-        self.msgs_by_channel: dict = {}      # canal -> quantidade
-        self.last_msg_by_channel: dict = {}  # canal -> datetime da última mensagem
         self.alerts_sent = 0
         self.alerts_failed = 0
         self._join_times: deque = deque()  # momentos (monotonic) das últimas entradas em canais
@@ -129,8 +127,6 @@ class AccountListener:
             if not src:
                 return  # canal que o dono segue, mas não cadastrou no bot
             self.msgs_received += 1
-            self.msgs_by_channel[src.channel] = self.msgs_by_channel.get(src.channel, 0) + 1
-            self.last_msg_by_channel[src.channel] = now(self.config.timezone)
             text = event.raw_text or ""
             if not text.strip():
                 return  # só mídia, sem texto para comparar

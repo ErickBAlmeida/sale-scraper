@@ -94,7 +94,7 @@ Para mudar, edite o arquivo e faça o deploy (o bot lê ao iniciar). Categorias 
 ```
 
 **Demais comandos:** `/list`, `/remove 2`, `/replace 2 rtx 4070` (corrige o alerta nº 2), `/clear`, `/pause`, `/resume`, `/settings`,
-`/sources`, `/source_remove @canal`, `/stats`, `/logout`, `/help`.
+`/sources`, `/source_remove @canal`, `/logout`, `/help`.
 Sem conta conectada, só `/start`, `/help` e `/login` funcionam.
 
 `/source_remove` só faz a sua conta sair do canal se foi o bot que entrou nele;

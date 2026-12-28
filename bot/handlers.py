@@ -86,7 +86,6 @@ HELP = (
     "/pause — pausa as notificações\n"
     "/resume — retoma as notificações\n"
     "/settings — horário silencioso e preferências\n"
-    "/stats — quantos alertas você recebeu\n"
     "/sugestao &lt;texto&gt; — envia uma sugestão para o desenvolvedor\n"
     "/help — esta ajuda"
 )
@@ -114,7 +113,6 @@ ADMIN_HELP = (
     "/pause — pausa as notificações\n"
     "/resume — retoma as notificações\n"
     "/settings — horário silencioso e preferências\n"
-    "/stats — quantos alertas você recebeu\n"
     "/sugestao &lt;texto&gt; — envia uma sugestão para o desenvolvedor\n"
     "/help — esta ajuda"
     "\n\n<b>Admin</b>\n\n"
@@ -522,16 +520,6 @@ async def sources(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
-@requires_account
-async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    u = update.effective_user
-    user = _db(context).get_or_create_user(u.id, u.username)
-    today, total = _db(context).alert_stats(user.id)
-    await update.message.reply_text(
-        f"📊 <b>Alertas recebidos</b>\nHoje: {today}\nTotal: {total}", parse_mode=ParseMode.HTML
-    )
-
-
 # ---------------- callbacks (botões inline) ----------------
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
@@ -810,8 +798,6 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     st = db.global_stats()
     ms = manager.stats()
-    admin = db.get_or_create_user(update.effective_user.id, update.effective_user.username)
-    mine = manager.get(admin.id)
 
     lines = [
         "🟢 <b>Sale Scraper no ar</b>",
@@ -826,23 +812,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"🔔 Alertas enviados: {ms['alerts_sent']}"
         + (f" (⚠️ {ms['alerts_failed']} falharam)" if ms["alerts_failed"] else ""),
         f"🔁 Reposts filtrados: {ms.get('alerts_deduped', 0)}",
-        "",
     ]
-    if mine is None:
-        lines.append("<b>Seus canais</b>\nSua conta não está conectada (/login).")
-    else:
-        srcs = db.list_sources(admin.id, active_only=True)
-        lines.append(
-            f"<b>Seus canais ({len(srcs)})</b> — conta "
-            + ("conectada ✅" if mine.is_connected() else "DESCONECTADA ⚠️")
-        )
-        for s in srcs:
-            n = mine.msgs_by_channel.get(s.channel, 0)
-            last = mine.last_msg_by_channel.get(s.channel)
-            when = f"última {ago(last)}" if last else "nenhuma ainda"
-            lines.append(f"• @{html.escape(s.channel)}: {n} msg ({when})")
-        if not srcs:
-            lines.append("Nenhum canal monitorado.")
 
     last_alert = st["last_alert_at"]
     if last_alert:
@@ -884,7 +854,6 @@ USER_COMMANDS = [
     ("pause", "Pausa as notificações"),
     ("resume", "Retoma as notificações"),
     ("settings", "Horário silencioso e preferências"),
-    ("stats", "Quantos alertas você recebeu"),
     ("sugestao", "Envia uma sugestão para o desenvolvedor"),
     ("login", "Conecta sua conta do Telegram"),
     ("logout", "Desconecta sua conta"),
@@ -943,7 +912,6 @@ def register_handlers(application: Application, db, config, manager, cipher) -> 
     application.add_handler(_command("settings", settings))
     application.add_handler(_command("sources", sources))
     application.add_handler(_command("canais_sugeridos", catalog_cmd))
-    application.add_handler(_command("stats", stats))
     application.add_handler(_command("sugestao", suggest))
 
     application.add_handler(_command("source_add", source_add))

@@ -143,7 +143,7 @@ def test_listener_only_alerts_its_owner(db):
     asyncio.run(run())
     assert [c for c, _ in bot.sent] == [1]          # só o dono, uma vez (dedup)
     assert "t.me/canala/7" in bot.sent[0][1]
-    assert la.msgs_received == 2 and la.msgs_by_channel == {"canala": 2}
+    assert la.msgs_received == 2
 
 
 def test_join_detects_already_member(db):

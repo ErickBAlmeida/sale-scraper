@@ -609,19 +609,6 @@ class Database:
             except IntegrityError:
                 s.rollback()
 
-    def alert_stats(self, user_id: int):
-        with self.Session() as s:
-            total = s.scalar(
-                select(func.count()).select_from(SentAlert).where(SentAlert.user_id == user_id)
-            ) or 0
-            today_prefix = now(self.tz).strftime("%Y-%m-%d")
-            today = s.scalar(
-                select(func.count())
-                .select_from(SentAlert)
-                .where(SentAlert.user_id == user_id, SentAlert.sent_at.like(today_prefix + "%"))
-            ) or 0
-            return today, total
-
     def global_stats(self) -> dict:
         """Totais da aplicação inteira (para o /status do admin)."""
         today_prefix = now(self.tz).strftime("%Y-%m-%d")
@@ -629,10 +616,13 @@ class Database:
         def count(model, *where):
             return s.scalar(select(func.count()).select_from(model).where(*where)) or 0
 
+        # Ativo = aprovado e sem bloquear o bot (mesmo público do /broadcast).
+        active = (User.is_active == 1, User.approval == "approved")
+
         with self.Session() as s:
             return {
-                "users_active": count(User, User.is_active == 1),
-                "users_paused": count(User, User.is_active == 1, User.is_paused == 1),
+                "users_active": count(User, *active),
+                "users_paused": count(User, *active, User.is_paused == 1),
                 "users_inactive": count(User, User.is_active == 0),
                 "users_pending": count(User, User.approval.in_(("new", "pending"))),
                 "accounts_active": count(Account, Account.status == "active"),

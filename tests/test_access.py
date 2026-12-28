@@ -214,7 +214,7 @@ def test_erase_everything(w):
     assert len(client.left) == 1                           # só saiu do canal que o bot entrou
     assert w.user() is None                                # nada sobrou
     assert w.db.get_account(uid) is None and w.db.list_keywords(uid) == []
-    assert w.db.list_sources(uid) == [] and w.db.alert_stats(uid) == (0, 0)
+    assert w.db.list_sources(uid) == [] and w.db.global_stats()["alerts_total"] == 0
 
 
 def test_erase_cancel(w):

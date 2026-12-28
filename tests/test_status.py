@@ -32,7 +32,14 @@ def test_global_stats(db):
     a = db.get_or_create_user(1, "a").id
     b = db.get_or_create_user(2, "b").id
     db.get_or_create_user(3, "c")
+    d = db.get_or_create_user(4, "d").id  # pendente: não conta como ativo nem pausado
+    e = db.get_or_create_user(5, "e").id  # negado: idem
+    db.set_approval(a, "approved")
+    db.set_approval(b, "approved")
+    db.set_approval(d, "pending")
+    db.set_approval(e, "rejected")
     db.set_paused(b, True)
+    db.set_paused(d, True)
     db.mark_user_inactive(3)
     db.add_keyword(a, "monitor", "monitor", 10)
     db.add_keyword(a, "ryzen 5 5500", "Ryzen 5 5500", 10, 500.0)
@@ -57,13 +64,11 @@ class FakeMessage:
         self.replies.append((text, kwargs))
 
 
-def _fake(db, user_id, connected=True, msgs=None, has_listener=True):
+def _fake(db, user_id, connected=True, msgs=0, has_listener=True):
     started = now(TZ) - timedelta(hours=2, minutes=5)
     admin = db.get_or_create_user(OWNER, "admin")
     listener = SimpleNamespace(
-        msgs_received=sum((msgs or {}).values()),
-        msgs_by_channel=dict(msgs or {}),
-        last_msg_by_channel={c: now(TZ) - timedelta(minutes=3) for c in (msgs or {})},
+        msgs_received=msgs,
         alerts_sent=4,
         alerts_failed=0,
         is_connected=lambda: connected,
@@ -71,7 +76,6 @@ def _fake(db, user_id, connected=True, msgs=None, has_listener=True):
     listeners = {admin.id: listener} if has_listener else {}
     manager = SimpleNamespace(
         started_at=started,
-        get=listeners.get,
         stats=lambda: {
             "connected": sum(1 for x in listeners.values() if x.is_connected()),
             "loaded": len(listeners),
@@ -113,8 +117,8 @@ def test_status_report(db):
     db.add_source(admin.id, "fraguas84oficial", "Fraguas")
     db.add_source(admin.id, "linksbrazil", "Links")
     other = db.get_or_create_user(555, "outro").id
-    db.add_source(other, "canaldooutro", None)        # não aparece na seção "Seus canais"
-    update, context, msg = _fake(db, OWNER, msgs={"fraguas84oficial": 7})
+    db.add_source(other, "canaldooutro", None)
+    update, context, msg = _fake(db, OWNER, msgs=7)
     asyncio.run(status(update, context))
     text, kwargs = msg.replies[0]
     assert "Sale Scraper no ar" in text
@@ -122,10 +126,7 @@ def test_status_report(db):
     assert "Contas conectadas: 1/1 ✅" in text
     assert "Mensagens dos canais: 7" in text
     assert "Reposts filtrados: 2" in text
-    assert "Seus canais (2)" in text
-    assert "@fraguas84oficial: 7 msg (última há 3min)" in text
-    assert "@linksbrazil: 0 msg (nenhuma ainda)" in text
-    assert "canaldooutro" not in text
+    assert "Seus canais" not in text and "@" not in text   # só o total, sem listar canais
     assert "Canais monitorados (todos os usuários): 3" in text
     assert "Último alerta: nenhum" in text
     assert kwargs.get("parse_mode") == "HTML"
@@ -137,10 +138,9 @@ def test_status_shows_disconnected(db):
     asyncio.run(status(update, context))
     text = msg.replies[0][0]
     assert "Contas conectadas: 0/1 ⚠️" in text
-    assert "DESCONECTADA" in text
 
 
 def test_status_admin_without_account(db):
     update, context, msg = _fake(db, OWNER, has_listener=False)
     asyncio.run(status(update, context))
-    assert "Sua conta não está conectada" in msg.replies[0][0]
+    assert "Contas conectadas: 0/0" in msg.replies[0][0]
